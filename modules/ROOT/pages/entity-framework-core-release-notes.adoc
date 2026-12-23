@@ -22,6 +22,7 @@ any changes to expected behavior are noted in the release notes that follow.
 
 The 2.0 line is the first fully functional release of the provider;
 1.0 was a deliberately limited release, and users are expected to move to 2.0. 
+For more information, see xref:entity-framework-core-upgrade-1-to-2.adoc[].
 
 
 These are prereleases -- APIs may still change before GA;

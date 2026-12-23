@@ -10,6 +10,7 @@ The provider is maintained as part of the https://github.com/couchbaselabs/couch
 This documentation contains the following pages:
 
 * xref:ROOT:start-using-efcore-provider.adoc[Getting Started]
+* xref:ROOT:entity-framework-core-upgrade-1-to-2.adoc[]
 * xref:ROOT:entity-framework-core-configuration.adoc[]
 * xref:ROOT:entity-framework-core-modeling.adoc[]
 * xref:ROOT:entity-framework-core-queries.adoc[]
