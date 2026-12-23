@@ -175,11 +175,11 @@ If the enum has `[EnumMember]` values, use a https://learn.microsoft.com/en-us/e
 
 | A list of strings, numbers, or other scalar values
 | No attribute.
-See xref:entity-framework-core-modeling.adoc#primitive-collections[Primitive collections].
+For more information, see xref:entity-framework-core-modeling.adoc#primitive-collections[Primitive collections].
 
 | A nested object, or a list of nested objects
 | `OwnsOne` or `OwnsMany`.
-See <<map-nested-data>>.
+For more information, see <<map-nested-data>>.
 |===
 
 `UseCamelCaseNamingConvention` changes the first letter of each property name to lowercase.
@@ -452,7 +452,7 @@ For more information, see xref:entity-framework-core-upgrade-1-to-2.adoc#compare
 Missing fields:: If the model has a property for the field, the provider stores a null or default value.
 
 Nested objects:: The provider stores the properties of an `OwnsOne` object as separate fields.
-See <<map-nested-data>>.
+For more information, see <<map-nested-data>>.
 
 Expiry:: The provider clears it.
 For documents with an expiry, save with the Couchbase .NET SDK, and set the expiry or `PreserveTtl`.
