@@ -447,7 +447,7 @@ Before you save to existing documents, check the effect on each of the following
 
 Fields outside the model:: The provider removes them.
 Add a property for every field you need to keep.
-For more information about how to list field names, see xref:entity-framework-core-upgrade-1-to-2.adoc#compare-field-names[Compare Field Names].
+For more information, see xref:entity-framework-core-upgrade-1-to-2.adoc#compare-field-names[Compare Field Names].
 
 Missing fields:: If the model has a property for the field, the provider stores a null or default value.
 
