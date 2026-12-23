@@ -213,7 +213,7 @@ For documents that contain a nested object:
 
 * To load the data, use a LINQ query that returns the whole entity.
 * To filter, sort, or select by a value in the nested object, <<use-sqlpp,use {sqlpp}>>.
-* Before you save, move every application that reads the nested object, including your Linq2Couchbase code.
+* Before you save, make sure that every application that reads the nested object can read the separate fields instead, including your Linq2Couchbase code.
 To keep the nested object, save the document with the Couchbase .NET SDK.
 
 For more information, see xref:entity-framework-core-modeling.adoc#owned-entity-types[Owned Entity Types].
@@ -337,7 +337,7 @@ The following table shows what to use for the rest of the Linq2Couchbase API:
 | A property with xref:entity-framework-core-concurrency.adoc#cas-as-a-concurrency-token[`[CouchbaseMeta(CouchbaseMetaField.Cas)\]`]
 
 | `UseKeys(keys)`
-| `Where(a => keys.Contains(a.DocumentKey))`
+| `+Where(a => keys.Contains(a.DocumentKey))+`
 
 | `N1QlFunctions.IsMissing`, `IsNotMissing`, `IsValued`, `IsNotValued`
 | The methods with the same names on `EF.Functions`, for a property
@@ -358,15 +358,15 @@ The following table shows what to use for the rest of the Linq2Couchbase API:
 | <<use-sqlpp,{sqlpp}>>
 
 | `UseIndex(name)`
-| xref:entity-framework-core-queries.adoc#query-hints-use-index--use-hash[`UseIndex(name)`], for a Global Secondary Index (GSI) or a Search index
+| xref:entity-framework-core-queries.adoc#query-hints-use-index\--use-hash[`UseIndex(name)`], for a Global Secondary Index (GSI) or a Search index
 
 | `UseHash(HashHintType.Build)`
-| xref:entity-framework-core-queries.adoc#query-hints-use-index--use-hash[`UseHash(CouchbaseHashHintType.Build)`]
+| xref:entity-framework-core-queries.adoc#query-hints-use-index\--use-hash[`UseHash(CouchbaseHashHintType.Build)`]
 
 | `ConsistentWith(state)`
 | xref:entity-framework-core-concurrency.adoc#read-your-own-writes-consistentwith[`ConsistentWith(state)`], as the last operator in the query
 
-| `ScanConsistency(...)`
+| `ScanConsistency(consistency)`
 | The `ScanConsistency` xref:entity-framework-core-configuration.adoc#ef-core-couchbase-db-provider-options[provider option], which applies to every query in the context
 
 | `Nest`, `LeftOuterNest`, and `join` with `into` that returns a list
