@@ -60,6 +60,9 @@ protected override void OnConfiguring(DbContextOptionsBuilder options)
 You can see an example of this in the https://github.com/couchbaselabs/couchbase-efcore-provider/tree/main/samples/CouchbaseGettingStarted[CouchbaseGettingStarted]
 example on link:++https://github.com/couchbaselabs/couchbase-efcore-provider/blob/main/samples/CouchbaseGettingStarted/Model.cs#L13++[Model.cs] class.
 
+The `OnConfiguring` sample logs messages at `Information` level and above.
+To log at `Debug` level, see xref:dotnet-sdk:howtos:collecting-information-and-logging.adoc#setting-the-log-level[Setting the Log Level] in the .NET SDK documentation.
+
 
 == Couchbase SDK options
 

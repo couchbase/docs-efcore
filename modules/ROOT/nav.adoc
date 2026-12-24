@@ -1,6 +1,8 @@
 * xref:ROOT:overview.adoc[Couchbase EFCore Provider Overview]
 
 * xref:ROOT:start-using-efcore-provider.adoc[Getting Started]
+* xref:ROOT:entity-framework-core-upgrade-1-to-2.adoc[]
+* xref:ROOT:entity-framework-core-move-from-linq2couchbase.adoc[]
 * xref:ROOT:entity-framework-core-configuration.adoc[]
 * xref:ROOT:entity-framework-core-modeling.adoc[]
 * xref:ROOT:entity-framework-core-queries.adoc[]

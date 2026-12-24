@@ -1,0 +1,495 @@
+= Move from Linq2Couchbase
+:page-toclevels: 2
+:description: Move an application, and the documents it uses, from Linq2Couchbase 2.x to the Couchbase EF Core Provider.
+
+
+[abstract]
+{description}
+
+
+Both libraries turn Language Integrated Query (LINQ) queries into {sqlpp}, so most of your query code stays the same.
+The main work is to describe your documents in an EF Core model, and to match the model to the document keys you already have.
+
+You can move 1 context at a time, and run both libraries in the same application while you do.
+
+
+[#before-you-start]
+== Before You Start
+
+. Check that your application and cluster meet the requirements of the provider, including .NET 10.
+For more information, see xref:entity-framework-core-compatibility-guide.adoc[].
+
+. Update Linq2Couchbase to version 2.2.0, which targets .NET 10 and version 3.9 of the Couchbase .NET SDK.
+
+. Add the provider, and the package that sets the case of field names:
++
+[source,console,subs="attributes+"]
+----
+dotnet add package Couchbase.EntityFrameworkCore --version {provider_current_version}
+dotnet add package EFCore.NamingConventions --version 10.0.1
+----
+
+. Restore a backup of your bucket to a test cluster, and use that copy until you know how the provider saves your documents.
+For more information, see xref:server:backup-restore:enterprise-backup-restore.adoc[].
+
+
+=== Run Both Libraries Side by Side
+
+While both libraries are in the application:
+
+* Create new entity classes for EF Core in a separate namespace, and keep your Linq2Couchbase classes unchanged.
+The libraries read different attributes.
+* Keep the queries for each library in separate files.
+`Couchbase.Linq.Extensions` and `Microsoft.EntityFrameworkCore` both have extension methods such as `ToListAsync` and `FirstAsync`, and the compiler reports an ambiguous call when a file imports both.
+* Register the EF Core context with `AddDbContext` and `UseCouchbase`, as in the following section.
+The context then has its own cluster connection and serializer, separate from the cluster that Linq2Couchbase uses.
+
+
+[#replace-the-context]
+== Replace the BucketContext with a DbContext
+
+The following Linq2Couchbase context queries the airlines in the `travel-sample` bucket:
+
+[source,csharp]
+----
+[CouchbaseCollection("inventory", "airline")]
+public class Airline
+{
+    public int Id { get; set; }
+    public string Type { get; set; }
+    public string Name { get; set; }
+    public string Iata { get; set; }
+    public string Icao { get; set; }
+    public string Callsign { get; set; }
+    public string Country { get; set; }
+}
+
+public class TravelContext : BucketContext
+{
+    public IDocumentSet<Airline> Airlines { get; set; }
+
+    public TravelContext(IBucket bucket) : base(bucket)
+    {
+    }
+}
+----
+
+To replace it:
+
+. Create a class that inherits from `DbContext`, with a `DbSet<T>` for each `IDocumentSet<T>`.
+Map each entity to its collection in `OnModelCreating`:
++
+[source,csharp]
+----
+using Couchbase.EntityFrameworkCore.Extensions;
+using Microsoft.EntityFrameworkCore;
+
+public class TravelDbContext : DbContext
+{
+    public DbSet<Airline> Airlines { get; set; }
+
+    public TravelDbContext(DbContextOptions<TravelDbContext> options) : base(options)
+    {
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Airline>().ToCouchbaseCollection(this, "inventory", "airline");
+    }
+}
+----
++
+The following sections describe the `Airline` entity.
+Complete <<map-documents>> and <<match-document-keys>> before you save any data with the new context.
+
+. Register the context.
+`UseCouchbase` takes the place of `AddLinq`, and sets the bucket:
++
+[source,csharp]
+----
+using Couchbase;
+using Couchbase.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+builder.Services.AddDbContext<TravelDbContext>(options =>
+{
+    options.UseCouchbase(
+        new ClusterOptions()
+            .WithConnectionString("couchbase://localhost")
+            .WithCredentials("Administrator", "password"),
+        couchbaseDbContextOptions =>
+        {
+            couchbaseDbContextOptions.Bucket = "travel-sample";
+            couchbaseDbContextOptions.Scope = "inventory";
+        });
+    options.UseCamelCaseNamingConvention();
+});
+----
+
+. Where your code creates a `BucketContext`, inject the new context instead.
+Replace `context.Query<Airline>()` with `context.Airlines`.
+The context has a scoped lifetime.
+In a singleton service, use https://learn.microsoft.com/en-us/ef/core/dbcontext-configuration/#use-a-dbcontext-factory[`IDbContextFactory`] to create a context for each operation.
+
+For more information, see xref:entity-framework-core-configuration.adoc[].
+
+
+[#map-documents]
+== Map Documents to Entities
+
+Linq2Couchbase takes field names and formats from the serializer.
+The provider takes them from the EF Core model.
+The following table shows how to describe your existing documents in the model:
+
+[cols="2,3"]
+|===
+| Linq2Couchbase | EF Core Model
+
+| `[CouchbaseCollection(scope, collection)]`
+| `ToCouchbaseCollection(this, scope, collection)`
+
+| No `[CouchbaseCollection]` attribute
+| `ToCouchbaseCollection(this, "_default", "_default")`
+
+| `[JsonProperty("airline_name")]`
+| `[Column("airline_name")]` or `HasColumnName("airline_name")`
+
+| `[JsonIgnore]`
+| `[NotMapped]`
+
+| An enum stored as a number
+| No change
+
+| An enum with `StringEnumConverter`
+| `HasConversion<string>()`, which stores the name of the enum member.
+If the enum has `[EnumMember]` values, use a https://learn.microsoft.com/en-us/ef/core/modeling/value-conversions[value converter] that returns those values.
+
+| A date stored as an ISO 8601 string
+| No attribute
+
+| A date stored as a string in another format
+| A value converter that reads and writes that format
+
+| A date with `UnixMillisecondsConverter`
+| xref:entity-framework-core-configuration.adoc#unix-millis-datetime-storage[`[UnixMillisDateTime\]`]
+
+| A list of strings, numbers, or other scalar values
+| No attribute.
+For more information, see xref:entity-framework-core-modeling.adoc#primitive-collections[Primitive collections].
+
+| A nested object, or a list of nested objects
+| `OwnsOne` or `OwnsMany`.
+For more information, see <<map-nested-data>>.
+|===
+
+`UseCamelCaseNamingConvention` changes the first letter of each property name to lowercase.
+Use `[Column]` or `HasColumnName` for any other field name, on properties that you declare directly on the entity.
+
+Make a scalar property nullable if its field can be null or missing in your documents.
+
+
+[#map-nested-data]
+=== Map Nested Data
+
+Map a nested object with `OwnsOne`, and a list of nested objects with `OwnsMany`.
+The following example maps the `geo` object and the `reviews` list in the `travel-sample` hotels:
+
+[source,csharp]
+----
+modelBuilder.Entity<Hotel>().OwnsOne(h => h.Geo);
+modelBuilder.Entity<Hotel>().Navigation(h => h.Geo).IsRequired();
+
+modelBuilder.Entity<Hotel>().OwnsMany(h => h.Reviews);
+----
+
+`IsRequired` makes sure that EF Core creates the `Geo` object, so that the provider can fill it from the document.
+
+Name the properties of the nested classes to match the stored field names in camel case.
+For example, `Lat` matches `lat`.
+If the stored names follow another pattern, read and save those documents with {sqlpp} or the Couchbase .NET SDK.
+
+The provider saves the properties of an `OwnsOne` object as separate fields in the document, in place of the nested object.
+For documents that contain a nested object:
+
+* To load the data, use a LINQ query that returns the whole entity.
+* To filter, sort, or select by a value in the nested object, <<use-sqlpp,use {sqlpp}>>.
+* Before you save, make sure that every application that reads the nested object can read the separate fields instead, including your Linq2Couchbase code.
+To keep the nested object, save the document with the Couchbase .NET SDK.
+
+For more information, see xref:entity-framework-core-modeling.adoc#owned-entity-types[Owned Entity Types].
+
+
+[#match-document-keys]
+== Match Your Document Keys
+
+EF Core needs a primary key for each entity.
+The provider uses the value of the primary key as the document key when it saves.
+
+In `travel-sample`, the document with the key `airline_10` has an `id` field with the value `10`.
+If `Id` is the primary key, saving a change to this airline writes a second document with the key `10`.
+To use the key that the document already has, map a `string` property to it and make that property the primary key:
+
+[source,csharp]
+----
+using System.ComponentModel.DataAnnotations;
+using Couchbase.EntityFrameworkCore.Metadata;
+
+public class Airline
+{
+    [Key]
+    [CouchbaseMeta(CouchbaseMetaField.Id)]
+    public string DocumentKey { get; set; }
+
+    public int Id { get; set; }
+    public string Type { get; set; }
+    public string? Name { get; set; }
+    public string? Iata { get; set; }
+    public string? Icao { get; set; }
+    public string? Callsign { get; set; }
+    public string? Country { get; set; }
+}
+----
+
+In `OnModelCreating`, tell EF Core that your application sets the key:
+
+[source,csharp]
+----
+modelBuilder.Entity<Airline>().Property(a => a.DocumentKey).ValueGeneratedNever();
+----
+
+The provider reads `DocumentKey` from the document's metadata, and does not store it as a field.
+When you add a document, set its key:
+
+[source,csharp]
+----
+context.Airlines.Add(new Airline
+{
+    DocumentKey = "airline_99999",
+    Id = 99999,
+    Type = "airline",
+    Name = "Example Air"
+});
+await context.SaveChangesAsync();
+----
+
+If a single field already holds the full document key, make that property the primary key instead.
+You do not need `[CouchbaseMeta]` in this case.
+
+Create a primary index on each collection where you query by `DocumentKey`, if there is none:
+
+[source,sqlpp]
+----
+CREATE PRIMARY INDEX IF NOT EXISTS ON `travel-sample`.`inventory`.`airline`;
+----
+
+
+[#replace-document-filters]
+== Replace Document Filters
+
+If each collection holds 1 type of document, remove `[DocumentTypeFilter]`.
+The mapping to the collection is enough.
+
+If a collection holds several types of document, use an https://learn.microsoft.com/en-us/ef/core/querying/filters[EF Core query filter]:
+
+[source,csharp]
+----
+modelBuilder.Entity<Airline>().ToCouchbaseCollection(this, "_default", "_default");
+modelBuilder.Entity<Airline>().HasQueryFilter(a => a.Type == "airline");
+----
+
+A custom `IDocumentFilter<T>` becomes a query filter in the same way.
+To run a query without the filter, replace `BucketQueryOptions.SuppressFilters` with `IgnoreQueryFilters()`.
+
+In a context, map each collection to a single entity type or inheritance hierarchy.
+For unrelated types in the same collection, either:
+
+* Copy each type of document into its own collection with xref:server:n1ql:n1ql-language-reference/insert.adoc[`INSERT INTO`], and map each entity to its collection.
+Change the `[CouchbaseCollection]` attribute on your Linq2Couchbase class at the same time, so that both libraries use the same documents.
+* Create a separate `DbContext` for each type.
+
+
+[#convert-queries]
+== Convert Your Queries
+
+In each file, replace `using Couchbase.Linq.Extensions;` with the following namespaces:
+
+[source,csharp]
+----
+using Microsoft.EntityFrameworkCore;
+using Couchbase.EntityFrameworkCore.Extensions;
+----
+
+Run every query with an asynchronous method, such as `ToListAsync`, `FirstAsync`, or `CountAsync`.
+Replace `foreach` over a query with `await foreach` over `AsAsyncEnumerable()`.
+
+`Where`, `Select`, `OrderBy`, `Skip`, `Take`, `join`, and `group by` keep the same LINQ syntax.
+Left outer joins with `DefaultIfEmpty()` do too.
+The following table shows what to use for the rest of the Linq2Couchbase API:
+
+[cols="2,3"]
+|===
+| Linq2Couchbase | EF Core Provider
+
+| `N1QlFunctions.Key(a)`, `N1QlFunctions.Meta(a).Id`
+| The property with `[CouchbaseMeta(CouchbaseMetaField.Id)]`, including in a `join`
+
+| `N1QlFunctions.Meta(a).Cas`
+| A property with xref:entity-framework-core-concurrency.adoc#cas-as-a-concurrency-token[`[CouchbaseMeta(CouchbaseMetaField.Cas)\]`]
+
+| `UseKeys(keys)`
+| `+Where(a => keys.Contains(a.DocumentKey))+`
+
+| `N1QlFunctions.IsMissing`, `IsNotMissing`, `IsValued`, `IsNotValued`
+| The methods with the same names on `EF.Functions`, for a property
+
+| `N1QlFunctions.IsMissing(document, "name")`, and the other methods that take a field name
+| <<use-sqlpp,{sqlpp}>>
+
+| `N1QlFunctions.DateAdd`
+| `AddYears`, `AddMonths`, `AddDays`, `AddHours`, `AddMinutes`, or `AddSeconds`
+
+| `N1QlFunctions.DatePart`
+| `Year`, `Month`, `Day`, and the other xref:entity-framework-core-queries.adoc#supported-functions[supported `DateTime` properties]
+
+| `N1QlFunctions.DateTrunc` with `N1QlDatePart.Day`
+| `Date`
+
+| `N1QlFunctions.DateDiff`, and `DateTrunc` with other parts
+| <<use-sqlpp,{sqlpp}>>
+
+| `UseIndex(name)`
+| xref:entity-framework-core-queries.adoc#query-hints-use-index\--use-hash[`UseIndex(name)`], for a Global Secondary Index (GSI) or a Search index
+
+| `UseHash(HashHintType.Build)`
+| xref:entity-framework-core-queries.adoc#query-hints-use-index\--use-hash[`UseHash(CouchbaseHashHintType.Build)`]
+
+| `ConsistentWith(state)`
+| xref:entity-framework-core-concurrency.adoc#read-your-own-writes-consistentwith[`ConsistentWith(state)`], as the last operator in the query
+
+| `ScanConsistency(consistency)`
+| The `ScanConsistency` xref:entity-framework-core-configuration.adoc#ef-core-couchbase-db-provider-options[provider option], which applies to every query in the context
+
+| `Nest`, `LeftOuterNest`, and `join` with `into` that returns a list
+| A relationship in the model with xref:entity-framework-core-modeling.adoc#eager-loading[`Include`], or <<use-sqlpp,{sqlpp}>>.
+If your documents refer to each other by a field other than the document key, set that field with `HasPrincipalKey`.
+
+| `from item in document.Items`, which returns a row for each array item
+| <<use-sqlpp,{sqlpp}>> with `UNNEST`
+
+| `Explain()`
+| `ToQueryString()`.
+In the Query Workbench, set the named parameters and run the statement with `EXPLAIN`.
+|===
+
+EF Core tracks the entities that a query returns, so that it can save your changes.
+For queries that only read data, add `AsNoTracking()`.
+
+
+[#use-sqlpp]
+=== Use {sqlpp} Where You Need It
+
+To run a {sqlpp} statement, use `FromSqlRaw`.
+The following example lists the authors of hotel reviews, with a row for each review:
+
+. Create a class for the result.
+The property names must match the names in the `SELECT` clause, in camel case:
++
+[source,csharp]
+----
+public class HotelReview
+{
+    public string? Hotel { get; set; }
+    public string? Author { get; set; }
+}
+----
+
+. Add the class to the model as a type with no key:
++
+[source,csharp]
+----
+modelBuilder.Entity<HotelReview>().HasNoKey();
+----
+
+. Run the statement:
++
+[source,csharp]
+----
+var reviews = await context.Set<HotelReview>()
+    .FromSqlRaw(
+        "SELECT h.name AS hotel, r.author " +
+        "FROM `travel-sample`.`inventory`.`hotel` AS h " +
+        "UNNEST h.reviews AS r " +
+        "WHERE h.city = {0}", "Paris")
+    .ToListAsync();
+----
+
+When you use `FromSqlRaw` to return an entity:
+
+* Select the document key with the name of its property, such as `META(a).id AS documentKey`.
+* Write the whole query in {sqlpp}, and call `ToListAsync` directly on the result.
+If the entity has a query filter, call `IgnoreQueryFilters()` first, and put the filter in your `WHERE` clause.
+* If a field has a different name from its property, set the name with `[JsonPropertyName]` as well as `[Column]`.
+* If a property has a value converter or `[UnixMillisDateTime]`, return a separate class that has the stored type instead.
+* Use the result to read data.
+To change a document, load it with a LINQ query.
+
+For more information, see xref:entity-framework-core-queries.adoc[].
+
+
+[#save-changes]
+== Save Changes Through the Context
+
+With Linq2Couchbase, you save documents with the Couchbase .NET SDK.
+With the provider, you can change the entities that a query returns, and save them through the context.
+
+`SaveChangesAsync` replaces the whole document with the fields from your EF Core model.
+Before you save to existing documents, check the effect on each of the following:
+
+Fields outside the model:: The provider removes them.
+Add a property for every field you need to keep.
+For more information, see xref:entity-framework-core-upgrade-1-to-2.adoc#compare-field-names[Compare Field Names].
+
+Missing fields:: If the model has a property for the field, the provider stores a null or default value.
+
+Nested objects:: The provider stores the properties of an `OwnsOne` object as separate fields.
+For more information, see <<map-nested-data>>.
+
+Expiry:: The provider clears it.
+For documents with an expiry, save with the Couchbase .NET SDK, and set the expiry or `PreserveTtl`.
+For more information, see xref:dotnet-sdk:howtos:kv-operations.adoc[].
+
+The following example changes a document:
+
+[source,csharp]
+----
+var airline = await context.Airlines
+    .SingleAsync(a => a.DocumentKey == "airline_10");
+
+airline.Callsign = "MILE-AIR";
+await context.SaveChangesAsync();
+----
+
+To change some fields and keep the other fields in the document, use `ExecuteUpdateAsync` with properties that you declare directly on the entity:
+
+[source,csharp]
+----
+await context.Airlines
+    .Where(a => a.DocumentKey == "airline_10")
+    .ExecuteUpdateAsync(setters =>
+        setters.SetProperty(a => a.Callsign, "MILE-AIR"));
+----
+
+`ExecuteUpdateAsync` also clears the expiry.
+
+For more information, see xref:entity-framework-core-crud-data.adoc[].
+
+
+[#finish-the-move]
+== Finish the Move
+
+. On your test copy, run each converted query and compare the results with the Linq2Couchbase query.
+. Update a document of each type, then compare it with the original.
+Check the field names, the nested data, and the format of dates.
+. Check that every application that reads these documents accepts the new form.
+. Back up your production bucket, then deploy the new context.
+. When no code uses Linq2Couchbase, remove the package and the call to `AddLinq`.
