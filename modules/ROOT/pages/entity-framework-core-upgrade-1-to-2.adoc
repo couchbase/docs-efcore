@@ -1,0 +1,370 @@
+= Upgrade from 1.0 to 2.0
+:page-toclevels: 2
+:description: Move an application, and the documents it has stored, from version 1.0 of the Couchbase EF Core Provider to version 2.0.
+
+
+[abstract]
+{description}
+
+
+Version 2.0 targets .NET 10 and EF Core 10.
+`UseCouchbase`, `AddCouchbase<TContext>`, `ConfigureToCouchbase`, and `ToCouchbaseCollection` accept the same arguments as in 1.0.
+Most of the work is to check that your EF Core model matches the documents you already have.
+
+
+[#what-changes]
+== What Changes
+
+The following table lists the changes, who they affect, and what to do:
+
+[cols="3,3,2"]
+|===
+| Change | Affects | What to Do
+
+| The provider requires .NET 10 and EF Core 10.
+| Every application
+| <<update-packages>>
+
+| `ClusterOptions` passes your serializer and authenticator to the provider.
+| Applications that set a serializer or an authenticator on `ClusterOptions`
+| <<update-packages>>
+
+| The EF Core column name sets the name of each stored field.
+| Models where a column name differs from the stored field name
+| <<compare-field-names>>
+
+| `HasConversion` applies when you save.
+| Models with value converters
+| <<convert-values>>
+
+| Documents in an inheritance hierarchy include the discriminator.
+| Models that use table-per-hierarchy inheritance
+| <<add-discriminator>>
+
+| Documents contain the properties in the EF Core model.
+| Other applications that read fields from outside the model
+| <<fields-outside-model>>
+
+| The scope in `[CouchbaseKeyspace(scope, collection)]` sets the scope of the entity.
+| Entities that use the attribute with 2 arguments
+| <<check-keyspaces>>
+
+| Table names use the order bucket, scope, collection.
+| Code that calls `ToTable` or `GetTableName`
+| <<check-keyspaces>>
+
+| `EnsureCreatedAsync` creates missing scopes and collections in an existing bucket.
+| Applications that call `EnsureCreatedAsync`
+| <<check-schema-saving>>
+
+| `SaveChangesAsync` writes documents in parallel.
+| Code that depends on the order of writes
+| <<check-schema-saving>>
+|===
+
+
+[#before-you-upgrade]
+== Before You Upgrade
+
+. Install https://dotnet.microsoft.com/en-us/download/dotnet/10.0[.NET 10].
+. Check that your cluster runs a supported version of Couchbase Server.
+For more information, see xref:entity-framework-core-compatibility-guide.adoc[].
+. Review Microsoft's breaking changes for https://learn.microsoft.com/en-us/ef/core/what-is-new/ef-core-9.0/breaking-changes[EF Core 9] and https://learn.microsoft.com/en-us/ef/core/what-is-new/ef-core-10.0/breaking-changes[EF Core 10].
+Version 1.0 of the provider uses EF Core 8, so both lists apply.
+. Back up your bucket.
+For more information, see xref:server:backup-restore:enterprise-backup-restore.adoc[].
+. Restore the backup to a test cluster, and use that copy for the checks that follow.
+
+
+[#update-packages]
+== Update the Packages
+
+. In your project file, set the target framework:
++
+[source,xml]
+----
+<TargetFramework>net10.0</TargetFramework>
+----
+
+. Update the provider:
++
+[source,console,subs="attributes+"]
+----
+dotnet add package Couchbase.EntityFrameworkCore --version {provider_current_version}
+----
+
+. If your project uses `EFCore.NamingConventions`, update it to the version for EF Core 10:
++
+[source,console]
+----
+dotnet add package EFCore.NamingConventions --version 10.0.1
+----
+
+. Update any other `Microsoft.EntityFrameworkCore` packages in the project to a 10.0 version.
+
+. If you set a serializer or an authenticator on `ClusterOptions`, check that you want the provider to use it.
+When you do not set a serializer, the provider uses `System.Text.Json`.
+
+. If you register a shared cluster with `AddCouchbase` and your contexts with `AddCouchbase<TContext>`, check the serializer on the shared cluster.
+The provider uses the shared cluster and its serializer.
+For more information, see xref:entity-framework-core-configuration.adoc#multiple-buckets-and-clusters[Multiple buckets and clusters].
+
+
+[#check-documents]
+== Check How Your Documents Are Stored
+
+Complete these checks on your test copy before the upgraded application saves any data.
+An update replaces the whole document with the fields from your EF Core model.
+
+If any entity has a `[CouchbaseKeyspace]` attribute with a scope, complete <<check-keyspaces>> first, so that you run the queries on the right collection.
+
+The examples use a bucket named `Content`, a scope named `Blogs`, and a collection named `Blog`.
+
+
+[#compare-field-names]
+=== Compare Field Names
+
+Version 1.0 stores each property under its name, or under the name in its `[JsonProperty]` attribute, in camel case.
+Version 2.0 stores each property under its EF Core column name.
+
+To keep your field names, make the column names match them:
+
+. Check that your context calls `UseCamelCaseNamingConvention()`, and add the call if it's missing:
++
+[source,csharp]
+----
+options.UseCamelCaseNamingConvention();
+----
++
+The method is in the `EFCore.NamingConventions` package.
+For more information, see xref:entity-framework-core-configuration.adoc#controlling-querying-casing[Controlling Querying Casing].
+
+. In the upgraded project, print the collection of every entity and the column name of every property:
++
+[source,csharp]
+----
+foreach (var entityType in db.Model.GetEntityTypes())
+{
+    Console.WriteLine($"{entityType.DisplayName()}: {entityType.GetTableName()}");
+
+    foreach (var property in entityType.GetProperties().Where(p => !p.IsShadowProperty()))
+    {
+        Console.WriteLine($"  {property.Name}: {property.GetColumnName()}");
+    }
+
+    Console.WriteLine($"  Discriminator: {entityType.FindDiscriminatorProperty()?.GetColumnName()}");
+}
+----
+
+. Check that each entity maps to the collection that holds its documents.
+A naming convention can also change collection names that come from a `DbSet` or an attribute.
+To set a collection name yourself, use `ToCouchbaseCollection`.
+
+. List the field names in each collection:
++
+[source,sqlpp]
+----
+SELECT OBJECT_NAMES(b) AS fields, COUNT(*) AS documents
+FROM `Content`.`Blogs`.`Blog` AS b
+GROUP BY OBJECT_NAMES(b);
+----
+
+. Where a column name differs from the stored field name, set the column name to the stored name.
++
+For example, a property named `ID` has the column name `iD` under the camel case convention.
+If your documents store it as `id`, map it as follows:
++
+[source,csharp]
+----
+modelBuilder.Entity<Blog>().Property(b => b.ID).HasColumnName("id");
+----
+
+
+[#convert-values]
+=== Convert Values That Have a Converter
+
+For a property with `HasConversion`, version 1.0 stores the value of the property, and version 2.0 stores the converted value.
+For example, with `HasConversion<string>()` on an enum, 1.0 stores a number and 2.0 stores the name.
+
+For each property that has a converter:
+
+. Check the form of the stored values:
++
+[source,sqlpp]
+----
+SELECT b.status, COUNT(*) AS documents
+FROM `Content`.`Blogs`.`Blog` AS b
+GROUP BY b.status;
+----
+
+. Update the values that are not in the converted form.
+The following example converts an enum with the values `Draft` and `Published`:
++
+[source,sqlpp]
+----
+UPDATE `Content`.`Blogs`.`Blog` AS b
+SET b.status = CASE b.status WHEN 0 THEN "Draft" WHEN 1 THEN "Published" ELSE b.status END
+WHERE IS_NUMBER(b.status);
+----
+
+Version 2.0 takes its mapping from the EF Core model, so replace these `Newtonsoft.Json` attributes on your properties:
+
+* For `[JsonConverter]`, configure the same conversion with `HasConversion`.
+* For `[JsonIgnore]`, exclude the property from the model with `[NotMapped]`.
+Otherwise, 2.0 stores the property.
+
+
+[#add-discriminator]
+=== Add the Discriminator
+
+With https://learn.microsoft.com/en-us/ef/core/modeling/inheritance[table-per-hierarchy inheritance], version 2.0 stores a discriminator in each document and uses it to choose the entity type.
+Before the upgraded application reads the collection, check that every document has a discriminator.
+
+The following example uses a `Blog` class and a derived `RssBlog` class that adds an `RssUrl` property.
+The field name, `discriminator`, is the discriminator's column name in the list you printed in <<compare-field-names>>.
+The values are the class names, unless your model sets others with `HasValue`.
+
+. Count the documents to update:
++
+[source,sqlpp]
+----
+SELECT COUNT(*) AS documents
+FROM `Content`.`Blogs`.`Blog` AS b
+WHERE b.discriminator IS NOT VALUED;
+----
++
+If the count is 0, your documents already have a discriminator, and you can skip the remaining steps.
+
+. Set the discriminator for each derived type, starting with the types furthest from the base class.
+To find the documents, use a field that belongs to that type and to no other type at the same level:
++
+[source,sqlpp]
+----
+UPDATE `Content`.`Blogs`.`Blog` AS b
+SET b.discriminator = "RssBlog"
+WHERE b.discriminator IS NOT VALUED AND b.rssUrl IS NOT MISSING;
+----
++
+If a type has no field of its own, identify its documents another way, such as by document key.
+
+. Review the documents that remain:
++
+[source,sqlpp]
+----
+SELECT META(b).id AS documentKey, b.*
+FROM `Content`.`Blogs`.`Blog` AS b
+WHERE b.discriminator IS NOT VALUED
+LIMIT 100;
+----
+
+. If every remaining document belongs to the base type, set their discriminator.
+Skip this step if the base class is abstract.
++
+[source,sqlpp]
+----
+UPDATE `Content`.`Blogs`.`Blog` AS b
+SET b.discriminator = "Blog"
+WHERE b.discriminator IS NOT VALUED;
+----
+
+
+[#fields-outside-model]
+=== Review Fields Outside the Model
+
+Version 1.0 stores a field for every public property of the entity class.
+Calculated properties have a value, and other properties outside the model have a null or default value.
+Version 2.0 stores the properties in the EF Core model, and any owned types.
+When 2.0 updates a document from 1.0, it removes the fields that are outside the model.
+
+If something else reads these fields, such as another application or an index, store the value in a mapped property with a setter, or change the reader.
+
+
+[#document-keys]
+=== Keep Your Document Keys
+
+Version {provider_current_version} builds document keys from the primary key properties in the same way as 1.0.
+Keep the same key properties, declared in the same order in the class, so that the provider finds your existing documents.
+
+
+[#check-keyspaces]
+== Check Your Keyspace Mappings
+
+Look for `[CouchbaseKeyspace]` attributes with a scope and a collection:
+
+[source,csharp]
+----
+[CouchbaseKeyspace("Archive", "Post")]
+public class Post { /* ... */ }
+----
+
+Version 1.0 stores these entities in the scope that you set on the context.
+Version 2.0 stores them in the scope that you set in the attribute, which is `Archive` in this example.
+
+To keep using the documents in the context's scope, remove the scope from the attribute:
+
+[source,csharp]
+----
+[CouchbaseKeyspace("Post")]
+public class Post { /* ... */ }
+----
+
+Next, look for code that calls `ToTable` with a full keyspace.
+Replace it with `ToCouchbaseCollection`, which builds the name for you:
+
+[source,csharp]
+----
+modelBuilder.Entity<Post>().ToCouchbaseCollection(this, "Archive", "Post");
+----
+
+If your code reads the result of `GetTableName`, expect the order `bucket.scope.collection`.
+In 1.0, the order is `collection.bucket.scope`.
+
+
+[#check-schema-saving]
+== Check Schema Creation and Saving
+
+If your application calls `EnsureCreatedAsync`:
+
+* Version 2.0 creates any missing scope, collection, or sequence for the context, even when the bucket exists.
+Connect as a user who can manage scopes and collections, or remove the call if you create them yourself.
+* To create collections in scopes other than the context's scope, set `AutoCreateScopes` to `true`.
+* To create indexes, set `AutoCreateIndexes` to `true`.
+
+For more information, see xref:entity-framework-core-configuration.adoc#ef-core-couchbase-db-provider-options[EF Core Couchbase DB Provider options].
+
+When you save several entities with a single call to `SaveChangesAsync`, version 2.0 writes up to 32 documents at the same time.
+If your code needs the writes to happen in order, or to succeed or fail together, use a transaction.
+For more information, see xref:entity-framework-core-transactions.adoc[].
+
+
+[#test-the-upgrade]
+== Test the Upgrade
+
+. Run the upgraded application against your test copy.
+. Load an entity of each type, and compare its values with the stored document.
+. For each inheritance hierarchy, query each derived type and compare the number of results with the number of documents.
+. Update an entity of each type, then list the field names again as described in <<compare-field-names>>.
+Check that the saved documents have the fields you expect.
+. Run your application's tests.
+
+When you upgrade your production data:
+
+. Stop every instance of the application that uses 1.0, so that 1.0 and 2.0 do not write to the same documents.
+. Back up the bucket.
+. Run the updates from <<check-documents>>.
+. Start the application on 2.0.
+
+
+[#features-to-adopt]
+== Features to Adopt Next
+
+Version 2.0 adds the following features:
+
+* xref:entity-framework-core-modeling.adoc#eager-loading[Eager loading with `Include`]
+* xref:entity-framework-core-modeling.adoc#owned-entity-types[Nested data as owned types]
+* xref:entity-framework-core-modeling.adoc#many-to-many[Many-to-many relationships]
+* xref:entity-framework-core-transactions.adoc[Transactions]
+* xref:entity-framework-core-concurrency.adoc#cas-as-a-concurrency-token[Optimistic concurrency with CAS]
+* xref:entity-framework-core-sequences.adoc[Sequences and generated values]
+* xref:entity-framework-core-configuration.adoc#secondary-indexes-hasindex[Secondary indexes with `HasIndex`]
+* xref:entity-framework-core-configuration.adoc#multiple-buckets-and-clusters[Multiple buckets and clusters]
