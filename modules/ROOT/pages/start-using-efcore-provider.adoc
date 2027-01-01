@@ -18,6 +18,12 @@
 [abstract]
 {description}
 
+In this guide, you learn how to:
+
+* <<create-a-console-application,Add the provider to a .NET console application>>.
+* <<create-a-console-application,Map your entity classes to Couchbase collections>>.
+* <<create-read-update-delete,Create, read, update, and delete data through a `DbContext`>>.
+
 
 The Contoso University sample application is also a great way to become familier with the provider.
 
@@ -52,6 +58,7 @@ Couchbase's query service refuses to run a query against a collection with no in
 from the Capella Query Workbench. This is a one-time step and is not something the provider or
 `EnsureCreatedAsync` does for you -- see xref:entity-framework-core-limitations.adoc[Limitations].
 
+[#create-a-console-application]
 == Create a Console application
 
 * Create the .NET Console Application using https://learn.microsoft.com/en-us/dotnet/core/tutorials/with-visual-studio-code?pivots=dotnet-8-0[this tutorial] 
@@ -141,6 +148,7 @@ public class Post
 ----
 
 
+[#create-read-update-delete]
 == Create, read, update & delete
 
 * Open _Program.cs_ and replace the contents with the following code
